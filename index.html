@@ -2410,11 +2410,24 @@ function renderLeaders(){
 // career lines pool every regular season. Park-neutral.
 function allRegularSlices(){ return SEASON_IDS.map(id=>SEASONS[id]); }
 
+// wOBA uses the standard linear weights, then scales them so league wOBA
+// equals league OBP (no IBB on file, so BB is all unintentional). wRC+ converts
+// wOBA to runs with WOBA_SCALE; tweak it if your league's run environment
+// makes wRC+ look too spread out or too compressed.
+const WOBA_W = {bb:0.69, hbp:0.72, b1:0.88, b2:1.25, b3:1.58, hr:2.03};
+const WOBA_SCALE = 1.20;
+function wobaRaw(b){
+  const d=b["2b"]||0, t=b["3b"]||0, hr=b.hr||0, s1=(b.h||0)-d-t-hr;
+  return WOBA_W.bb*(b.bb||0) + WOBA_W.hbp*(b.hbp||0) + WOBA_W.b1*s1 + WOBA_W.b2*d + WOBA_W.b3*t + WOBA_W.hr*hr;
+}
 function leagueBattingBase(slices){
-  const t = {ab:0,h:0,bb:0,hbp:0,sf:0,tb:0};
+  const t = {ab:0,h:0,bb:0,hbp:0,sf:0,tb:0,r:0,sac:0,"2b":0,"3b":0,hr:0};
   slices.forEach(s=> (s.batters||[]).forEach(b=>{ Object.keys(t).forEach(k=> t[k]+=(b[k]||0)); }));
   const den = t.ab+t.bb+t.hbp+t.sf;
-  return { obp: den ? (t.h+t.bb+t.hbp)/den : 0, slg: t.ab ? t.tb/t.ab : 0 };
+  const obp = den ? (t.h+t.bb+t.hbp)/den : 0;
+  const raw = den ? wobaRaw(t)/den : 0;
+  const pa = paOf(t);
+  return { obp, slg: t.ab ? t.tb/t.ab : 0, wK: raw ? obp/raw : 0, woba: obp, rPerPa: pa ? t.r/pa : 0 };
 }
 function leaguePitchingBase(slices){
   const t = {er:0,hr:0,bb:0,hb:0,so:0};
@@ -2431,7 +2444,14 @@ function leaguePitchingBase(slices){
 function advancedBatting(b, lg){
   const pa = paOf(b), ab = b.ab||0;
   const babipDen = ab - (b.so||0) - (b.hr||0) + (b.sf||0);
+  const wDen = ab + (b.bb||0) + (b.hbp||0) + (b.sf||0);
+  const woba = (wDen>0 && lg.wK>0) ? lg.wK*wobaRaw(b)/wDen : null;
+  const xbh = (b["2b"]||0)+(b["3b"]||0)+(b.hr||0);
   return {
+    wOba: woba,
+    wrcPlus: (woba!=null && pa>0 && lg.rPerPa>0) ? Math.round(100*(1 + (woba-lg.woba)/WOBA_SCALE/lg.rPerPa)) : null,
+    abPerHr: (b.hr>0) ? ab/b.hr : null,
+    xbhPct: b.h>0 ? xbh/b.h : null,
     opsPlus: (pa>0 && lg.obp>0 && lg.slg>0) ? Math.round(100*((b.obp||0)/lg.obp + (b.slg||0)/lg.slg - 1)) : null,
     iso:   ab ? (b.slg||0)-(b.avg||0) : null,
     babip: babipDen>0 ? ((b.h||0)-(b.hr||0))/babipDen : null,
@@ -2446,6 +2466,11 @@ function advancedPitching(p, lg){
     fip: ip>0 ? (13*(p.hr||0) + 3*((p.bb||0)+(p.hb||0)) - 2*(p.so||0))/ip + lg.cFip : null,
     kPct:  tbf ? (p.so||0)/tbf : null,
     bbPct: tbf ? (p.bb||0)/tbf : null,
+    k9:  ip>0 ? 9*(p.so||0)/ip : null,
+    bb9: ip>0 ? 9*(p.bb||0)/ip : null,
+    hr9: ip>0 ? 9*(p.hr||0)/ip : null,
+    h9:  ip>0 ? 9*(p.h||0)/ip : null,
+    kbb: (p.bb>0) ? (p.so||0)/p.bb : ((p.so>0) ? Infinity : null),
   };
 }
 // Adds the derived fields to a list of rows, measured against `slices`.
@@ -2460,6 +2485,9 @@ function withAdvancedPitching(rows, slices){
 
 const fmtPct1 = v => v==null ? "\u2014" : (v*100).toFixed(1)+"%";
 const fmtRate3 = v => v==null ? "\u2014" : v.toFixed(3).replace(/^0/,"");
+const fmtDec2 = v => v==null ? "\u2014" : v.toFixed(2);
+const fmtDec1 = v => v==null ? "\u2014" : v.toFixed(1);
+const fmtRatio = v => v===Infinity ? "\u221e" : fmtDec2(v);
 const fmtInt = v => v==null ? "\u2014" : String(v);
 
 const BATTING_COLS = [
@@ -2471,10 +2499,14 @@ const BATTING_COLS = [
   {key:"slg",label:"SLG",fmt:v=>v.toFixed(3).replace(/^0/,"")},
   {key:"ops",label:"OPS",fmt:v=>v.toFixed(3)},
   {key:"opsPlus",label:"OPS+",adv:true,tip:"OPS+ (100 = league average)",fmt:fmtInt},
+  {key:"wOba",label:"wOBA",adv:true,tip:"Weighted on-base average (scaled to league OBP)",fmt:fmtRate3},
+  {key:"wrcPlus",label:"wRC+",adv:true,tip:"Weighted runs created plus (100 = league average)",fmt:fmtInt},
   {key:"iso",label:"ISO",adv:true,tip:"Isolated power (SLG - AVG)",fmt:fmtRate3},
   {key:"babip",label:"BABIP",adv:true,tip:"Batting average on balls in play",fmt:fmtRate3},
   {key:"bbPct",label:"BB%",adv:true,tip:"Walk rate (BB / PA)",fmt:fmtPct1},
   {key:"kPct",label:"K%",adv:true,tip:"Strikeout rate (SO / PA)",fmt:fmtPct1},
+  {key:"abPerHr",label:"AB/HR",adv:true,tip:"At-bats per home run",fmt:fmtDec1},
+  {key:"xbhPct",label:"XBH%",adv:true,tip:"Extra-base hits as a share of all hits",fmt:fmtPct1},
   {key:"r",label:"R"},{key:"tb",label:"TB"},
   {key:"2b",label:"2B"},{key:"3b",label:"3B"},
   {key:"bb",label:"BB"},{key:"so",label:"SO"},
@@ -2487,6 +2519,11 @@ const PITCHING_COLS = [
   {key:"era",label:"ERA",fmt:v=>v.toFixed(2)},
   {key:"eraPlus",label:"ERA+",adv:true,tip:"ERA+ (100 = league average, higher is better)",fmt:fmtInt},
   {key:"fip",label:"FIP",adv:true,tip:"Fielding Independent Pitching (scaled to league ERA)",fmt:v=>v==null?"\u2014":v.toFixed(2)},
+  {key:"k9",label:"K/9",adv:true,tip:"Strikeouts per 9 innings",fmt:fmtDec2},
+  {key:"bb9",label:"BB/9",adv:true,tip:"Walks per 9 innings",fmt:fmtDec2},
+  {key:"hr9",label:"HR/9",adv:true,tip:"Home runs per 9 innings",fmt:fmtDec2},
+  {key:"h9",label:"H/9",adv:true,tip:"Hits per 9 innings",fmt:fmtDec2},
+  {key:"kbb",label:"K/BB",adv:true,tip:"Strikeout-to-walk ratio",fmt:fmtRatio},
   {key:"kPct",label:"K%",adv:true,tip:"Strikeout rate (SO / TBF)",fmt:fmtPct1},
   {key:"bbPct",label:"BB%",adv:true,tip:"Walk rate (BB / TBF)",fmt:fmtPct1},
   {key:"r",label:"R"},{key:"er",label:"ER"},
