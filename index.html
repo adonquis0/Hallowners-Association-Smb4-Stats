@@ -2217,25 +2217,35 @@ function allRecordsArr(){
 // Career (all-seasons) rollups for the Full Stats table's career checkbox.
 // Relies on getPlayerCareer()/careerBattingTotals()/careerPitchingTotals(),
 // defined further down — safe since these are only ever called at render time.
-function careerBattersArr(){
+// With a team filter, a player's career line covers only their seasons with
+// that franchise (rebrands included), and anyone who ever played for it is listed.
+function careerBattersArr(teamFilter){
   const names = new Set();
   SEASON_IDS.forEach(id=> SEASONS[id].batters.forEach(b=> names.add(b.name)));
-  return [...names].map(name=>{
-    const { battingRows } = getPlayerCareer(name);
-    const totals = careerBattingTotals(battingRows);
-    const latest = battingRows[battingRows.length-1];
-    return { name, team:latest.team, pos:latest.pos, ...totals };
+  const out = [];
+  names.forEach(name=>{
+    let { battingRows } = getPlayerCareer(name);
+    if(teamFilter && teamFilter!=="all") battingRows = battingRows.filter(r=> sameFranchise(r.team, teamFilter));
+    const reg = battingRows.filter(r=>!r.isPlayoff);
+    if(!reg.length) return;
+    const latest = reg[reg.length-1];
+    out.push({ name, team:latest.team, pos:latest.pos, ...careerBattingTotals(battingRows) });
   });
+  return out;
 }
-function careerPitchersArr(){
+function careerPitchersArr(teamFilter){
   const names = new Set();
   SEASON_IDS.forEach(id=> SEASONS[id].pitchers.forEach(p=> names.add(p.name)));
-  return [...names].map(name=>{
-    const { pitchingRows } = getPlayerCareer(name);
-    const totals = careerPitchingTotals(pitchingRows);
-    const latest = pitchingRows[pitchingRows.length-1];
-    return { name, team:latest.team, pos:latest.pos, ...totals };
+  const out = [];
+  names.forEach(name=>{
+    let { pitchingRows } = getPlayerCareer(name);
+    if(teamFilter && teamFilter!=="all") pitchingRows = pitchingRows.filter(r=> sameFranchise(r.team, teamFilter));
+    const reg = pitchingRows.filter(r=>!r.isPlayoff);
+    if(!reg.length) return;
+    const latest = reg[reg.length-1];
+    out.push({ name, team:latest.team, pos:latest.pos, ...careerPitchingTotals(pitchingRows) });
   });
+  return out;
 }
 
 /* =========================================================================
@@ -2244,11 +2254,41 @@ function careerPitchersArr(){
 
 function normTeamKey(id){ return String(id==null?"":id).trim().toUpperCase(); }
 
+// Rebranded teams are the same franchise. Every id or name in a group counts
+// as the same team for the Players/Attributes team filters, career-by-team
+// stats and franchise pages. If a season uses a different id for a rebrand
+// than the ones below, add it to that team's aliases.
+const FRANCHISE_GROUPS = [
+  { key:"LA", aliases:["CRW","LAPT","LAP", "LA", "CROWMAXXORS","LA PRISON TEAM","LA PRISON"] },
+  { key:"M7", aliases:["FL7","M7", "F7", "FLOOR 7"] },
+  { key:"GFC", aliases:["BCP","GFC","GMK","GIMMICK FC","GIMMICK"] },
+  { ket:"MFC", aliases:["MFC", "MONKEY", "MONKEY FC", "SPIRITS", "SPR"]}
+];
+function franchiseKey(idOrName){
+  const k = normTeamKey(idOrName);
+  const find = x => FRANCHISE_GROUPS.find(g=> g.aliases.includes(x));
+  let g = find(k);
+  if(!g){
+    // An id we don't list may still belong to a group through its team name in some season.
+    for(const sid of SEASON_IDS){
+      const t = (SEASONS[sid].teams||[]).find(x=> normTeamKey(x.id)===k);
+      if(t && (g = find(normTeamKey(t.name)))) break;
+    }
+  }
+  return g ? g.key : k;
+}
+function sameFranchise(a,b){ return franchiseKey(a)===franchiseKey(b); }
+
 function teamById(){
   const map = {};
   teamsArr().forEach(t=>{
     map[t.id] = t;
     map[normTeamKey(t.id)] = t; // tolerate case/whitespace differences from imported data
+  });
+  // Older ids of a rebranded team resolve to this season's team (e.g. CRW -> LAPT).
+  teamsArr().forEach(t=>{
+    const g = FRANCHISE_GROUPS.find(g=> g.key===franchiseKey(t.id));
+    if(g) g.aliases.forEach(a=>{ if(!map[a]) map[a] = t; });
   });
   return map;
 }
@@ -2470,6 +2510,8 @@ function advancedPitching(p, lg){
     bb9: ip>0 ? 9*(p.bb||0)/ip : null,
     hr9: ip>0 ? 9*(p.hr||0)/ip : null,
     h9:  ip>0 ? 9*(p.h||0)/ip : null,
+    pip: ip>0 ? (p.np||0)/ip : null,
+    ppa: tbf>0 ? (p.np||0)/tbf : null,
     kbb: (p.bb>0) ? (p.so||0)/p.bb : ((p.so>0) ? Infinity : null),
   };
 }
@@ -2499,6 +2541,11 @@ const BATTING_COLS = [
   {key:"slg",label:"SLG",fmt:v=>v.toFixed(3).replace(/^0/,"")},
   {key:"ops",label:"OPS",fmt:v=>v.toFixed(3)},
   {key:"opsPlus",label:"OPS+",adv:true,tip:"OPS+ (100 = league average)",fmt:fmtInt},
+  {key:"r",label:"R"},{key:"tb",label:"TB"},
+  {key:"2b",label:"2B"},{key:"3b",label:"3B"},
+  {key:"bb",label:"BB"},{key:"so",label:"SO"},
+  {key:"sb",label:"SB"},{key:"cs",label:"CS"},
+  {key:"hbp",label:"HBP"},{key:"sac",label:"SAC"},{key:"sf",label:"SF"},{key:"e",label:"E"},
   {key:"wOba",label:"wOBA",adv:true,tip:"Weighted on-base average (scaled to league OBP)",fmt:fmtRate3},
   {key:"wrcPlus",label:"wRC+",adv:true,tip:"Weighted runs created plus (100 = league average)",fmt:fmtInt},
   {key:"iso",label:"ISO",adv:true,tip:"Isolated power (SLG - AVG)",fmt:fmtRate3},
@@ -2507,25 +2554,12 @@ const BATTING_COLS = [
   {key:"kPct",label:"K%",adv:true,tip:"Strikeout rate (SO / PA)",fmt:fmtPct1},
   {key:"abPerHr",label:"AB/HR",adv:true,tip:"At-bats per home run",fmt:fmtDec1},
   {key:"xbhPct",label:"XBH%",adv:true,tip:"Extra-base hits as a share of all hits",fmt:fmtPct1},
-  {key:"r",label:"R"},{key:"tb",label:"TB"},
-  {key:"2b",label:"2B"},{key:"3b",label:"3B"},
-  {key:"bb",label:"BB"},{key:"so",label:"SO"},
-  {key:"sb",label:"SB"},{key:"cs",label:"CS"},
-  {key:"hbp",label:"HBP"},{key:"sac",label:"SAC"},{key:"sf",label:"SF"},{key:"e",label:"E"},
 ];
 const PITCHING_COLS = [
   {key:"name",label:"Player"},{key:"team",label:"Tm"},{key:"pos",label:"Pos"},
   {key:"w",label:"W"},{key:"l",label:"L"},
   {key:"era",label:"ERA",fmt:v=>v.toFixed(2)},
-  {key:"eraPlus",label:"ERA+",adv:true,tip:"ERA+ (100 = league average, higher is better)",fmt:fmtInt},
   {key:"fip",label:"FIP",adv:true,tip:"Fielding Independent Pitching (scaled to league ERA)",fmt:v=>v==null?"\u2014":v.toFixed(2)},
-  {key:"k9",label:"K/9",adv:true,tip:"Strikeouts per 9 innings",fmt:fmtDec2},
-  {key:"bb9",label:"BB/9",adv:true,tip:"Walks per 9 innings",fmt:fmtDec2},
-  {key:"hr9",label:"HR/9",adv:true,tip:"Home runs per 9 innings",fmt:fmtDec2},
-  {key:"h9",label:"H/9",adv:true,tip:"Hits per 9 innings",fmt:fmtDec2},
-  {key:"kbb",label:"K/BB",adv:true,tip:"Strikeout-to-walk ratio",fmt:fmtRatio},
-  {key:"kPct",label:"K%",adv:true,tip:"Strikeout rate (SO / TBF)",fmt:fmtPct1},
-  {key:"bbPct",label:"BB%",adv:true,tip:"Walk rate (BB / TBF)",fmt:fmtPct1},
   {key:"r",label:"R"},{key:"er",label:"ER"},
   {key:"whip",label:"WHIP",fmt:v=>v.toFixed(2)},
   {key:"g",label:"G"},{key:"gs",label:"GS"},{key:"sv",label:"SV"},
@@ -2535,6 +2569,16 @@ const PITCHING_COLS = [
   {key:"so",label:"SO"},{key:"bb",label:"BB"},{key:"wp",label:"WP"},
   {key:"hr",label:"HR"},{key:"cg",label:"CG"},{key:"sho",label:"SHO"},
   {key:"hb",label:"HB"},{key:"tbf",label:"TBF"},{key:"np",label:"NP"},
+  {key:"eraPlus",label:"ERA+",adv:true,tip:"ERA+ (100 = league average, higher is better)",fmt:fmtInt},
+  {key:"k9",label:"K/9",adv:true,tip:"Strikeouts per 9 innings",fmt:fmtDec2},
+  {key:"bb9",label:"BB/9",adv:true,tip:"Walks per 9 innings",fmt:fmtDec2},
+  {key:"hr9",label:"HR/9",adv:true,tip:"Home runs per 9 innings",fmt:fmtDec2},
+  {key:"h9",label:"H/9",adv:true,tip:"Hits per 9 innings",fmt:fmtDec2},
+  {key:"kbb",label:"K/BB",adv:true,tip:"Strikeout-to-walk ratio",fmt:fmtRatio},
+  {key:"kPct",label:"K%",adv:true,tip:"Strikeout rate (SO / TBF)",fmt:fmtPct1},
+  {key:"bbPct",label:"BB%",adv:true,tip:"Walk rate (BB / TBF)",fmt:fmtPct1},
+  {key:"pip",label:"P/IP",adv:true,tip:"Pitches per inning",fmt:fmtDec1},
+  {key:"ppa",label:"P/PA",adv:true,tip:"Pitches per batter faced",fmt:fmtDec2},
 ];
 
 // Full per-season stat lines shown on a player's profile page reuse the same
@@ -2581,8 +2625,11 @@ function renderPlayersTeamFilter(){
   const teams = teamsArr();
   sel.innerHTML = `<option value="all">All Teams</option>` +
     teams.map(t=>`<option value="${escapeAttr(t.id)}">${t.name}</option>`).join("");
-  const stillValid = playersTeamFilter==="all" || teams.some(t=>normTeamKey(t.id)===normTeamKey(playersTeamFilter));
-  if(!stillValid) playersTeamFilter = "all";
+  // Follow the franchise across seasons/rebrands (Crowmaxxors -> LA Prison Team etc.).
+  if(playersTeamFilter!=="all"){
+    const cur = teams.find(t=> sameFranchise(t.id, playersTeamFilter));
+    playersTeamFilter = cur ? cur.id : "all";
+  }
   sel.value = playersTeamFilter;
 }
 
@@ -2619,10 +2666,10 @@ function renderPlayersBody(){
   updatePlayoffToggleVisibility();
   const cols = currentStatView==="batting" ? BATTING_COLS : PITCHING_COLS;
   let data = showCareerStats
-    ? [...(currentStatView==="batting"?careerBattersArr():careerPitchersArr())]
+    ? [...(currentStatView==="batting"?careerBattersArr(playersTeamFilter):careerPitchersArr(playersTeamFilter))]
     : [...(currentStatView==="batting"?playersStatsSeason().batters:playersStatsSeason().pitchers)];
   if(playersTeamFilter!=="all"){
-    data = data.filter(p=> normTeamKey(p.team)===normTeamKey(playersTeamFilter));
+    data = data.filter(p=> sameFranchise(p.team, playersTeamFilter));
   }
   if(playersSearchQuery){
     const q = playersSearchQuery.toLowerCase();
@@ -2936,8 +2983,10 @@ function renderAttributesTeamFilter(){
   const teams = teamsArr();
   sel.innerHTML = `<option value="all">All Teams</option>` +
     teams.map(t=>`<option value="${escapeAttr(t.id)}">${t.name}</option>`).join("");
-  const stillValid = attrTeamFilter==="all" || teams.some(t=>normTeamKey(t.id)===normTeamKey(attrTeamFilter));
-  if(!stillValid) attrTeamFilter = "all";
+  if(attrTeamFilter!=="all"){
+    const cur = teams.find(t=> sameFranchise(t.id, attrTeamFilter));
+    attrTeamFilter = cur ? cur.id : "all";
+  }
   sel.value = attrTeamFilter;
 }
 
@@ -2998,7 +3047,7 @@ function renderAttributesBody(){
   const { hitters, pitchers } = attributesGroups();
   let data = currentAttrView==="pitchers" ? pitchers : hitters;
   if(attrTeamFilter!=="all"){
-    data = data.filter(p=> normTeamKey(p.team)===normTeamKey(attrTeamFilter));
+    data = data.filter(p=> sameFranchise(p.team, attrTeamFilter));
   }
   if(attrSearchQuery){
     const q = attrSearchQuery.toLowerCase();
@@ -3336,7 +3385,7 @@ function teamSeasonRecords(teamId){
   const rows = [];
   [...SEASON_IDS].reverse().forEach(id=>{ // oldest -> newest
     const season = SEASONS[id];
-    const t = (season.teams||[]).find(x=> normTeamKey(x.id)===key);
+    const t = (season.teams||[]).find(x=> sameFranchise(x.id, teamId));
     if(t) rows.push({ seasonId:id, label:season.label, ...t });
   });
   return rows;
