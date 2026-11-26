@@ -1432,11 +1432,11 @@
     <div class="leader-grid" id="leaderGrid"></div>
 
     <div class="toggle-row" id="playersSubTabRow" style="margin-bottom:16px;">
-      <button class="toggle-btn" data-players-subview="stats">Full Stats</button>
-      <button class="toggle-btn active" data-players-subview="attributes">Attributes</button>
+      <button class="toggle-btn active" data-players-subview="stats">Full Stats</button>
+      <button class="toggle-btn" data-players-subview="attributes">Attributes</button>
     </div>
 
-    <div id="playersStatsSubview" style="display:none;">
+    <div id="playersStatsSubview">
       <div class="toggle-row" id="statToggleRow" style="flex-wrap:wrap; align-items:center;">
         <button class="toggle-btn active" data-stat-view="batting">Batting</button>
         <button class="toggle-btn" data-stat-view="pitching">Pitching</button>
@@ -1452,6 +1452,10 @@
           <input type="checkbox" id="playoffStatsCheckbox">
           Playoffs
         </label>
+        <label class="career-toggle" id="qualifiedToggleWrap" style="display:flex; align-items:center; gap:8px; font-family:'IBM Plex Mono',monospace; font-size:12px; letter-spacing:1px; text-transform:uppercase; color:var(--cream-dim); cursor:pointer;">
+          <input type="checkbox" id="qualifiedStatsCheckbox">
+          Qualified only
+        </label>
       </div>
       <div class="table-scroll-top" id="playersScrollTop"><div id="playersScrollTopInner"></div></div>
       <div class="table-scroll-bottom" id="playersScrollBottom">
@@ -1462,7 +1466,7 @@
       </div>
     </div>
 
-    <div id="playersAttrSubview">
+    <div id="playersAttrSubview" style="display:none;">
       <p style="color:var(--cream-dim); font-size:13px; margin-top:0;">In-game ratings, chemistry, and traits for the current roster.</p>
       <div class="toggle-row" id="attrToggleRow" style="flex-wrap:wrap; align-items:center;">
         <button class="toggle-btn active" data-attr-view="hitters">Hitters</button>
@@ -2399,6 +2403,65 @@ function renderLeaders(){
   `).join("");
 }
 
+// ---------- advanced stats ----------
+// League-relative stats (OPS+, ERA+, FIP) compare a player to the league
+// totals of whichever season slice(s) they're measured against. Single
+// seasons use that season's own slice (playoffs use the playoff slice);
+// career lines pool every regular season. Park-neutral.
+function allRegularSlices(){ return SEASON_IDS.map(id=>SEASONS[id]); }
+
+function leagueBattingBase(slices){
+  const t = {ab:0,h:0,bb:0,hbp:0,sf:0,tb:0};
+  slices.forEach(s=> (s.batters||[]).forEach(b=>{ Object.keys(t).forEach(k=> t[k]+=(b[k]||0)); }));
+  const den = t.ab+t.bb+t.hbp+t.sf;
+  return { obp: den ? (t.h+t.bb+t.hbp)/den : 0, slg: t.ab ? t.tb/t.ab : 0 };
+}
+function leaguePitchingBase(slices){
+  const t = {er:0,hr:0,bb:0,hb:0,so:0};
+  let outs = 0;
+  slices.forEach(s=> (s.pitchers||[]).forEach(p=>{
+    Object.keys(t).forEach(k=> t[k]+=(p[k]||0));
+    outs += ipToOuts(p.ip||0);
+  }));
+  const ip = outs/3;
+  const era = ip ? 9*t.er/ip : 0;
+  const rawFip = ip ? (13*t.hr + 3*(t.bb+t.hb) - 2*t.so)/ip : 0;
+  return { era, cFip: era - rawFip }; // constant makes league FIP == league ERA
+}
+function advancedBatting(b, lg){
+  const pa = paOf(b), ab = b.ab||0;
+  const babipDen = ab - (b.so||0) - (b.hr||0) + (b.sf||0);
+  return {
+    opsPlus: (pa>0 && lg.obp>0 && lg.slg>0) ? Math.round(100*((b.obp||0)/lg.obp + (b.slg||0)/lg.slg - 1)) : null,
+    iso:   ab ? (b.slg||0)-(b.avg||0) : null,
+    babip: babipDen>0 ? ((b.h||0)-(b.hr||0))/babipDen : null,
+    bbPct: pa ? (b.bb||0)/pa : null,
+    kPct:  pa ? (b.so||0)/pa : null,
+  };
+}
+function advancedPitching(p, lg){
+  const ip = ipToOuts(p.ip||0)/3, tbf = p.tbf||0;
+  return {
+    eraPlus: (ip>0 && p.era>0 && lg.era>0) ? Math.round(100*lg.era/p.era) : null,
+    fip: ip>0 ? (13*(p.hr||0) + 3*((p.bb||0)+(p.hb||0)) - 2*(p.so||0))/ip + lg.cFip : null,
+    kPct:  tbf ? (p.so||0)/tbf : null,
+    bbPct: tbf ? (p.bb||0)/tbf : null,
+  };
+}
+// Adds the derived fields to a list of rows, measured against `slices`.
+function withAdvancedBatting(rows, slices){
+  const lg = leagueBattingBase(slices);
+  return rows.map(b=> ({...b, ...advancedBatting(b, lg)}));
+}
+function withAdvancedPitching(rows, slices){
+  const lg = leaguePitchingBase(slices);
+  return rows.map(p=> ({...p, ...advancedPitching(p, lg)}));
+}
+
+const fmtPct1 = v => v==null ? "\u2014" : (v*100).toFixed(1)+"%";
+const fmtRate3 = v => v==null ? "\u2014" : v.toFixed(3).replace(/^0/,"");
+const fmtInt = v => v==null ? "\u2014" : String(v);
+
 const BATTING_COLS = [
   {key:"name",label:"Player"},{key:"team",label:"Tm"},{key:"pos",label:"Pos"},
   {key:"g",label:"G"},{key:"ab",label:"AB"},{key:"h",label:"H"},
@@ -2407,6 +2470,11 @@ const BATTING_COLS = [
   {key:"obp",label:"OBP",fmt:v=>v.toFixed(3).replace(/^0/,"")},
   {key:"slg",label:"SLG",fmt:v=>v.toFixed(3).replace(/^0/,"")},
   {key:"ops",label:"OPS",fmt:v=>v.toFixed(3)},
+  {key:"opsPlus",label:"OPS+",adv:true,tip:"OPS+ (100 = league average)",fmt:fmtInt},
+  {key:"iso",label:"ISO",adv:true,tip:"Isolated power (SLG - AVG)",fmt:fmtRate3},
+  {key:"babip",label:"BABIP",adv:true,tip:"Batting average on balls in play",fmt:fmtRate3},
+  {key:"bbPct",label:"BB%",adv:true,tip:"Walk rate (BB / PA)",fmt:fmtPct1},
+  {key:"kPct",label:"K%",adv:true,tip:"Strikeout rate (SO / PA)",fmt:fmtPct1},
   {key:"r",label:"R"},{key:"tb",label:"TB"},
   {key:"2b",label:"2B"},{key:"3b",label:"3B"},
   {key:"bb",label:"BB"},{key:"so",label:"SO"},
@@ -2417,6 +2485,10 @@ const PITCHING_COLS = [
   {key:"name",label:"Player"},{key:"team",label:"Tm"},{key:"pos",label:"Pos"},
   {key:"w",label:"W"},{key:"l",label:"L"},
   {key:"era",label:"ERA",fmt:v=>v.toFixed(2)},
+  {key:"eraPlus",label:"ERA+",adv:true,tip:"ERA+ (100 = league average, higher is better)",fmt:fmtInt},
+  {key:"fip",label:"FIP",adv:true,tip:"Fielding Independent Pitching (scaled to league ERA)",fmt:v=>v==null?"\u2014":v.toFixed(2)},
+  {key:"kPct",label:"K%",adv:true,tip:"Strikeout rate (SO / TBF)",fmt:fmtPct1},
+  {key:"bbPct",label:"BB%",adv:true,tip:"Walk rate (BB / TBF)",fmt:fmtPct1},
   {key:"r",label:"R"},{key:"er",label:"ER"},
   {key:"whip",label:"WHIP",fmt:v=>v.toFixed(2)},
   {key:"g",label:"G"},{key:"gs",label:"GS"},{key:"sv",label:"SV"},
@@ -2438,6 +2510,7 @@ function profileStatCell(row, col, isCareerRow){
   if(col.key==="team") return isCareerRow ? `<td>&mdash;</td>` : `<td>${teamTag(row.team)} ${row.team||""}</td>`;
   if(col.key==="pos") return isCareerRow ? `<td>&mdash;</td>` : `<td>${row.pos||""}</td>`;
   let v = row[col.key];
+  if((v===undefined || v===null) && col.adv) return `<td>&mdash;</td>`;
   if(v===undefined || v===null) v = 0;
   if(col.fmt) v = col.fmt(v);
   return `<td>${v}</td>`;
@@ -2446,6 +2519,7 @@ function profileStatCell(row, col, isCareerRow){
 let currentStatView = "batting";
 let showCareerStats = false;
 let showPlayoffStats = false;
+let showQualifiedOnly = false;
 let playersSort = {key:null, dir:1};
 let playersTeamFilter = "all";
 let playersSearchQuery = "";
@@ -2478,7 +2552,7 @@ function renderPlayersTeamFilter(){
 function renderPlayersHead(){
   const cols = currentStatView==="batting" ? BATTING_COLS : PITCHING_COLS;
   document.getElementById("playersHeadRow").innerHTML = cols.map(c=>
-    `<th data-key="${c.key}" class="${playersSort.key===c.key?'sorted':''}">${c.label}</th>`
+    `<th data-key="${c.key}" class="${playersSort.key===c.key?'sorted':''}"${c.tip?` title="${escapeAttr(c.tip)}"`:""}>${c.label}</th>`
   ).join("");
 }
 
@@ -2517,15 +2591,41 @@ function renderPlayersBody(){
     const q = playersSearchQuery.toLowerCase();
     data = data.filter(p=> String(p.name).toLowerCase().includes(q));
   }
+  const beforeQualified = data.length;
+  if(showQualifiedOnly && !showCareerStats){
+    if(showPlayoffStats){
+      // Playoffs have no standings, so a team's games = most games any of its players appeared in.
+      const slice = playersStatsSeason();
+      const teamGames = key => (slice.batters||[]).concat(slice.pitchers||[])
+        .filter(p=> normTeamKey(p.team)===key).reduce((m,p)=> Math.max(m,p.g||0), 0);
+      data = data.filter(p=>{
+        const tg = teamGames(normTeamKey(p.team));
+        return tg>0 && (currentStatView==="batting" ? paOf(p) >= PA_PER_TEAM_GAME*tg : (p.ip||0) >= IP_PER_TEAM_GAME*tg);
+      });
+    } else {
+      const q = new Set(currentStatView==="batting" ? qualifiedBatters() : qualifiedPitchers());
+      data = data.filter(p=> q.has(p));
+    }
+  }
+  const slices = showCareerStats ? allRegularSlices() : [playersStatsSeason()];
+  data = currentStatView==="batting" ? withAdvancedBatting(data, slices) : withAdvancedPitching(data, slices);
   if(playersSort.key){
+    const k = playersSort.key;
     data.sort((a,b)=>{
-      const av=a[playersSort.key], bv=b[playersSort.key];
+      let av=a[k], bv=b[k];
       if(typeof av==="string") return av.localeCompare(bv)*playersSort.dir;
+      if(av==null) av=-Infinity;
+      if(bv==null) bv=-Infinity;
+      if(av===bv) return 0;
       return (av-bv)*playersSort.dir;
     });
   }
   const tbody = document.querySelector("#playersTable tbody");
   if(!data.length){
+    if(beforeQualified && showQualifiedOnly && !showCareerStats){
+      tbody.innerHTML = `<tr><td colspan="${cols.length}" class="no-data-note">No qualified ${currentStatView==="batting"?"batters":"pitchers"} yet &mdash; uncheck "Qualified only" to see everyone.</td></tr>`;
+      return;
+    }
     if(playersSearchQuery){
       tbody.innerHTML = `<tr><td colspan="${cols.length}" class="no-data-note">No players matching "${escapeHtml(playersSearchQuery)}".</td></tr>`;
       return;
@@ -3823,7 +3923,7 @@ const DASH_TEAM_SEASONS = ["s3"];
 
 function openPlayerPage(name){
   highlightViewIndex = 0;
-  const { battingRows, pitchingRows } = getPlayerCareer(name);
+  let { battingRows, pitchingRows } = getPlayerCareer(name);
   const attrs = getPlayerLatestAttributes(name);
   // Anyone on file gets a profile — stats rows OR an attributes row is enough
   // (new-season players have ratings but no stats yet).
@@ -3943,7 +4043,8 @@ function openPlayerPage(name){
   }
 
   if(battingRows.length){
-    const career = careerBattingTotals(battingRows);
+    const career = {...careerBattingTotals(battingRows), ...advancedBatting(careerBattingTotals(battingRows), leagueBattingBase(allRegularSlices()))};
+    battingRows = battingRows.map(r=> ({...r, ...advancedBatting(r, leagueBattingBase([SEASONS[r.seasonId]]))}));
     html += `<h3 class="sub-title">Batting</h3>
     <div class="table-scroll-x">
     <table>
@@ -3962,7 +4063,8 @@ function openPlayerPage(name){
   }
 
   if(pitchingRows.length){
-    const career = careerPitchingTotals(pitchingRows);
+    const career = {...careerPitchingTotals(pitchingRows), ...advancedPitching(careerPitchingTotals(pitchingRows), leaguePitchingBase(allRegularSlices()))};
+    pitchingRows = pitchingRows.map(r=> ({...r, ...advancedPitching(r, leaguePitchingBase([SEASONS[r.seasonId]]))}));
     html += `<h3 class="sub-title">Pitching</h3>
     <div class="table-scroll-x">
     <table>
@@ -4223,7 +4325,7 @@ document.getElementById("tabs").addEventListener("click", e=>{
 // page-button toggle so switching between them doesn't lose your place in
 // the rest of the site's tab bar.
 function syncPlayersSubviewScroll(){
-  const view = document.querySelector('#playersSubTabRow .toggle-btn.active')?.dataset.playersSubview || "attributes";
+  const view = document.querySelector('#playersSubTabRow .toggle-btn.active')?.dataset.playersSubview || "stats";
   if(view==="stats"){
     syncPlayersScrollTopWidth();
   } else {
@@ -4271,8 +4373,17 @@ document.querySelectorAll("#statToggleRow .toggle-btn").forEach(btn=>{
   });
 });
 
+document.getElementById("qualifiedStatsCheckbox").addEventListener("change", e=>{
+  showQualifiedOnly = e.target.checked;
+  renderPlayersBody();
+});
+
 document.getElementById("careerStatsCheckbox").addEventListener("change", e=>{
   showCareerStats = e.target.checked;
+  // Qualification is per team-game in a single season, so it doesn't apply to career totals.
+  const qCb = document.getElementById("qualifiedStatsCheckbox");
+  qCb.disabled = showCareerStats;
+  document.getElementById("qualifiedToggleWrap").style.opacity = showCareerStats ? "0.45" : "1";
   if(showCareerStats){
     showPlayoffStats = false;
     const cb = document.getElementById("playoffStatsCheckbox");
