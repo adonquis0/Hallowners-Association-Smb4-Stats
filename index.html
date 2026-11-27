@@ -2306,9 +2306,10 @@ function normTeamKey(id){ return String(id==null?"":id).trim().toUpperCase(); }
 // stats and franchise pages. If a season uses a different id for a rebrand
 // than the ones below, add it to that team's aliases.
 const FRANCHISE_GROUPS = [
-  { key:"CRW", aliases:["CRW","LAPT","LAP","CROWMAXXORS","LA PRISON TEAM","LA PRISON"] },
-  { key:"FL7", aliases:["FL7","M7","FLOOR 7"] },
-  { key:"BCP", aliases:["BCP","GFC","GMK","GIMMICK FC","GIMMICK"] },
+  { key:"LA", aliases:["CRW","LAPT","LAP","CROWMAXXORS","LA PRISON TEAM","LA PRISON"] },
+  { key:"M7", aliases:["FL7","M7","FLOOR 7"] },
+  { key:"GFC", aliases:["BCP","GFC","GMK","GIMMICK FC","GIMMICK"] },
+  { key:"MFC", aliases:["MONKEY","GFC","SPR","MONKEY FC","SPIRITS"] },
 ];
 function franchiseKey(idOrName){
   const k = normTeamKey(idOrName);
