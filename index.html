@@ -1393,6 +1393,7 @@
 <nav class="tabs" id="tabs">
   <button class="tab-btn active" data-tab="standings">Standings</button>
   <button class="tab-btn" data-tab="players">Players</button>
+  <button class="tab-btn" data-tab="teamstats">Team Stats</button>
   <button class="tab-btn" data-tab="boxscores">Box Scores</button>
   <button class="tab-btn" data-tab="records">Records</button>
   <button class="tab-btn" data-tab="history">History &amp; Awards</button>
@@ -1486,6 +1487,27 @@
         <tbody id="attributesBody"></tbody>
       </table>
       </div>
+    </div>
+  </section>
+
+  <section class="panel" id="panel-teamstats">
+    <div class="section-title-row">
+      <h2 class="section-title">Team Stats</h2>
+      <select class="filter-select" id="teamStatsScope" style="margin-left:0;"></select>
+    </div>
+    <h3 class="sub-title">Batting</h3>
+    <div class="table-scroll-x">
+      <table id="teamBattingTable">
+        <thead><tr id="teamBattingHead"></tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+    <h3 class="sub-title">Pitching</h3>
+    <div class="table-scroll-x">
+      <table id="teamPitchingTable">
+        <thead><tr id="teamPitchingHead"></tr></thead>
+        <tbody></tbody>
+      </table>
     </div>
   </section>
 
@@ -2259,10 +2281,9 @@ function normTeamKey(id){ return String(id==null?"":id).trim().toUpperCase(); }
 // stats and franchise pages. If a season uses a different id for a rebrand
 // than the ones below, add it to that team's aliases.
 const FRANCHISE_GROUPS = [
-  { key:"LA", aliases:["CRW","LAPT","LAP", "LA", "CROWMAXXORS","LA PRISON TEAM","LA PRISON"] },
-  { key:"M7", aliases:["FL7","M7", "F7", "FLOOR 7"] },
-  { key:"GFC", aliases:["BCP","GFC","GMK","GIMMICK FC","GIMMICK"] },
-  { ket:"MFC", aliases:["MFC", "MONKEY", "MONKEY FC", "SPIRITS", "SPR"]}
+  { key:"CRW", aliases:["CRW","LAPT","LAP","CROWMAXXORS","LA PRISON TEAM","LA PRISON"] },
+  { key:"FL7", aliases:["FL7","M7","FLOOR 7"] },
+  { key:"BCP", aliases:["BCP","GFC","GMK","GIMMICK FC","GIMMICK"] },
 ];
 function franchiseKey(idOrName){
   const k = normTeamKey(idOrName);
@@ -2586,6 +2607,100 @@ const PITCHING_COLS = [
 // (those are rendered separately alongside the Season label there).
 const PROFILE_BATTING_COLS = BATTING_COLS.filter(c=>c.key!=="name");
 const PROFILE_PITCHING_COLS = PITCHING_COLS.filter(c=>c.key!=="name");
+
+/* ---------- Team Stats tab ----------
+   One row per team for a single season, or per franchise for "All Time"
+   (rebrands merged via franchiseKey). Player lines are summed and rates
+   recomputed from the totals, then the same advanced stats as the Players
+   tab are measured against the league of the same scope. The bottom row is
+   the league as a whole. */
+let teamStatsScope = null; // a season id, or "all"
+
+function teamStatsGroups(scope){
+  const mkSeason = (sid, t)=>{
+    const season = SEASONS[sid];
+    const bat = (season.batters||[]).filter(b=> sameFranchise(b.team, t.id));
+    const pit = (season.pitchers||[]).filter(p=> sameFranchise(p.team, t.id));
+    const played = Math.max((t.wins||0)+(t.losses||0), ...bat.concat(pit).map(p=>p.g||0), 0);
+    return { bat, pit, games:played, diff:(t.wins||0)-(t.losses||0) };
+  };
+  if(scope!=="all"){
+    return (SEASONS[scope].teams||[]).map(t=>({ id:t.id, name:t.name, ...mkSeason(scope, t) }))
+      .sort((a,b)=> b.diff-a.diff);
+  }
+  const byKey = {};
+  [...SEASON_IDS].reverse().forEach(sid=>{ // oldest -> newest, so id/name end up as the latest brand
+    (SEASONS[sid].teams||[]).forEach(t=>{
+      const k = franchiseKey(t.id), m = mkSeason(sid, t);
+      const g = byKey[k] || (byKey[k] = { bat:[], pit:[], games:0, diff:0 });
+      g.id = t.id; g.name = t.name;
+      g.bat.push(...m.bat); g.pit.push(...m.pit); g.games += m.games; g.diff += m.diff;
+    });
+  });
+  return Object.values(byKey).sort((a,b)=> b.diff-a.diff);
+}
+
+function teamStatsRowHtml(row, cols, isLeague){
+  const cells = cols.map(c=>{
+    if(c.key==="team"){
+      return isLeague ? `<td>League</td>`
+        : `<td><img class="team-logo" data-logo-team="${escapeAttr(row.team)}" alt="">${teamTag(row.team)} ${escapeHtml(row.name)}</td>`;
+    }
+    let v = row[c.key];
+    if(v===undefined || v===null) return `<td>&mdash;</td>`;
+    if(c.fmt) v = c.fmt(v);
+    return `<td>${v}</td>`;
+  }).join("");
+  return isLeague ? `<tr class="career-row">${cells}</tr>`
+    : `<tr data-team-open="${escapeAttr(row.team)}">${cells}</tr>`;
+}
+
+function renderTeamStats(){
+  const sel = document.getElementById("teamStatsScope");
+  if(!sel) return;
+  if(!teamStatsScope || (teamStatsScope!=="all" && !SEASONS[teamStatsScope])) teamStatsScope = state.season;
+  sel.innerHTML = SEASON_IDS.map(id=>`<option value="${id}">${SEASONS[id].label}</option>`).join("") +
+    `<option value="all">All Time</option>`;
+  sel.value = teamStatsScope;
+
+  const slices = teamStatsScope==="all" ? allRegularSlices() : [SEASONS[teamStatsScope]];
+  const groups = teamStatsGroups(teamStatsScope);
+  const leagueBat = slices.flatMap(s=> s.batters||[]);
+  const leaguePit = slices.flatMap(s=> s.pitchers||[]);
+
+  const label = c=> c.key==="team" ? {...c, label:"Team"} : c;
+  const batCols = BATTING_COLS.filter(c=>c.key!=="name" && c.key!=="pos").map(label);
+  const pitCols = PITCHING_COLS.filter(c=>c.key!=="name" && c.key!=="pos").map(label);
+  const head = cols=> cols.map(c=>`<th${c.tip?` title="${escapeAttr(c.tip)}"`:""}>${c.label}</th>`).join("");
+  document.getElementById("teamBattingHead").innerHTML = head(batCols);
+  document.getElementById("teamPitchingHead").innerHTML = head(pitCols);
+
+  const fill = (tableId, cols, rows, leagueRow, hasData, what)=>{
+    const tbody = document.querySelector(`#${tableId} tbody`);
+    if(!hasData){
+      tbody.innerHTML = `<tr><td colspan="${cols.length}" class="no-data-note">No ${what} stats on file for ${teamStatsScope==="all" ? "any season" : "this season"} yet.</td></tr>`;
+      return;
+    }
+    tbody.innerHTML = rows.map(r=>teamStatsRowHtml(r, cols, false)).join("") + teamStatsRowHtml(leagueRow, cols, true);
+    applyTeamLogos(tbody);
+  };
+
+  // Batting
+  const batRows = groups.map(g=>({ ...careerBattingTotals(g.bat), g:g.games, team:g.id, name:g.name }));
+  const batAll = withAdvancedBatting(
+    [...batRows, { ...careerBattingTotals(leagueBat), g:null }], slices);
+  fill("teamBattingTable", batCols, batAll.slice(0,-1), batAll[batAll.length-1], leagueBat.length>0, "batting");
+
+  // Pitching. Opponent AVG is approximated as H / (TBF - BB - HB) since AB faced isn't tracked.
+  const pitTotals = (rows, games)=>{
+    const t = careerPitchingTotals(rows);
+    const ab = t.tbf - t.bb - t.hb;
+    return { ...t, g:games, avg: ab>0 ? t.h/ab : 0 };
+  };
+  const pitRows = groups.map(g=>({ ...pitTotals(g.pit, g.games), team:g.id, name:g.name }));
+  const pitAll = withAdvancedPitching([...pitRows, { ...pitTotals(leaguePit, null), g:null }], slices);
+  fill("teamPitchingTable", pitCols, pitAll.slice(0,-1), pitAll[pitAll.length-1], leaguePit.length>0, "pitching");
+}
 
 function profileStatCell(row, col, isCareerRow){
   if(col.key==="team") return isCareerRow ? `<td>&mdash;</td>` : `<td>${teamTag(row.team)} ${row.team||""}</td>`;
@@ -4339,8 +4454,14 @@ document.getElementById("adminPreviewToggleBtn").addEventListener("click", ()=>{
   }
 });
 
+document.getElementById("teamStatsScope").addEventListener("change", e=>{
+  teamStatsScope = e.target.value;
+  renderTeamStats();
+});
+
 document.getElementById("seasonSelect").addEventListener("change", e=>{
   state.season = e.target.value;
+  teamStatsScope = state.season; // Team Stats follows the header season until changed on its own selector
   standingsSort = {key:null, dir:1};
   playersSort = {key:null, dir:1};
   showPlayoffStats = false;
@@ -4522,6 +4643,7 @@ function renderAll(){
   renderWeekly();
   renderStandings();
   renderLeaders();
+  renderTeamStats();
   renderPlayersTeamFilter();
   renderPlayersHead();
   renderPlayersBody();
