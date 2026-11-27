@@ -341,6 +341,31 @@
   #playersTable tbody tr:nth-child(even) td:first-child{background:#2A1A47;}
   #playersTable tbody tr:hover td:first-child{background:var(--navy-700);}
 
+  /* ---------- Team Stats tables: locked team column, right-aligned stats ---------- */
+  #teamBattingTable th:first-child, #teamBattingTable td:first-child,
+  #teamPitchingTable th:first-child, #teamPitchingTable td:first-child{
+    position:sticky;
+    left:0;
+    z-index:1;
+  }
+  #teamBattingTable thead th:first-child, #teamPitchingTable thead th:first-child{
+    z-index:3;
+    background:var(--cream);
+  }
+  #teamBattingTable thead th:first-child.sorted, #teamPitchingTable thead th:first-child.sorted{background:var(--gold);}
+  #teamBattingTable tbody td:first-child, #teamPitchingTable tbody td:first-child{
+    background:var(--navy-800);
+    box-shadow:1px 0 0 var(--hairline);
+  }
+  #teamBattingTable tbody tr:nth-child(even) td:first-child,
+  #teamPitchingTable tbody tr:nth-child(even) td:first-child{background:#2A1A47;}
+  #teamBattingTable tbody tr:hover td:first-child,
+  #teamPitchingTable tbody tr:hover td:first-child{background:var(--navy-700);}
+  #teamBattingTable tbody tr.career-row td:first-child,
+  #teamPitchingTable tbody tr.career-row td:first-child{background:var(--navy-700);}
+  #teamBattingTable thead th:nth-child(2), #teamBattingTable tbody td:nth-child(2),
+  #teamPitchingTable thead th:nth-child(2), #teamPitchingTable tbody td:nth-child(2){text-align:right;}
+
   /* ---------- sticky name+team columns (attributes table) ----------
      Team's `left` comes from --attr-col1-w, a custom property set from JS
      to the Name column's actual rendered width (names vary in length, so a
@@ -2299,6 +2324,14 @@ function franchiseKey(idOrName){
   return g ? g.key : k;
 }
 function sameFranchise(a,b){ return franchiseKey(a)===franchiseKey(b); }
+// A season's team object -> its franchise, trying the id first and then the name,
+// so a rebrand with an id that isn't listed above still merges by its name.
+function teamFranchiseKey(t){
+  const byId = franchiseKey(t.id);
+  if(byId!==normTeamKey(t.id)) return byId;
+  const byName = franchiseKey(t.name);
+  return byName!==normTeamKey(t.name) ? byName : byId;
+}
 
 function teamById(){
   const map = {};
@@ -2615,6 +2648,21 @@ const PROFILE_PITCHING_COLS = PITCHING_COLS.filter(c=>c.key!=="name");
    tab are measured against the league of the same scope. The bottom row is
    the league as a whole. */
 let teamStatsScope = null; // a season id, or "all"
+let teamStatsSort = { bat:{key:null, dir:1}, pit:{key:null, dir:1} };
+
+// Sorts the team rows only; the League row always stays at the bottom.
+function sortTeamStatRows(rows, st){
+  if(!st.key) return rows;
+  const k = st.key;
+  return [...rows].sort((a,b)=>{
+    let av = k==="team" ? a.name : a[k], bv = k==="team" ? b.name : b[k];
+    if(typeof av==="string") return av.localeCompare(bv)*st.dir;
+    if(av==null) av = -Infinity;
+    if(bv==null) bv = -Infinity;
+    if(av===bv) return 0;
+    return (av-bv)*st.dir;
+  });
+}
 
 function teamStatsGroups(scope){
   const mkSeason = (sid, t)=>{
@@ -2631,7 +2679,7 @@ function teamStatsGroups(scope){
   const byKey = {};
   [...SEASON_IDS].reverse().forEach(sid=>{ // oldest -> newest, so id/name end up as the latest brand
     (SEASONS[sid].teams||[]).forEach(t=>{
-      const k = franchiseKey(t.id), m = mkSeason(sid, t);
+      const k = teamFranchiseKey(t), m = mkSeason(sid, t);
       const g = byKey[k] || (byKey[k] = { bat:[], pit:[], games:0, diff:0 });
       g.id = t.id; g.name = t.name;
       g.bat.push(...m.bat); g.pit.push(...m.pit); g.games += m.games; g.diff += m.diff;
@@ -2671,9 +2719,11 @@ function renderTeamStats(){
   const label = c=> c.key==="team" ? {...c, label:"Team"} : c;
   const batCols = BATTING_COLS.filter(c=>c.key!=="name" && c.key!=="pos").map(label);
   const pitCols = PITCHING_COLS.filter(c=>c.key!=="name" && c.key!=="pos").map(label);
-  const head = cols=> cols.map(c=>`<th${c.tip?` title="${escapeAttr(c.tip)}"`:""}>${c.label}</th>`).join("");
-  document.getElementById("teamBattingHead").innerHTML = head(batCols);
-  document.getElementById("teamPitchingHead").innerHTML = head(pitCols);
+  const head = (cols, st)=> cols.map(c=>
+    `<th data-key="${c.key}" class="${st.key===c.key?"sorted":""}"${c.tip?` title="${escapeAttr(c.tip)}"`:""}>${c.label}</th>`
+  ).join("");
+  document.getElementById("teamBattingHead").innerHTML = head(batCols, teamStatsSort.bat);
+  document.getElementById("teamPitchingHead").innerHTML = head(pitCols, teamStatsSort.pit);
 
   const fill = (tableId, cols, rows, leagueRow, hasData, what)=>{
     const tbody = document.querySelector(`#${tableId} tbody`);
@@ -2689,7 +2739,7 @@ function renderTeamStats(){
   const batRows = groups.map(g=>({ ...careerBattingTotals(g.bat), g:g.games, team:g.id, name:g.name }));
   const batAll = withAdvancedBatting(
     [...batRows, { ...careerBattingTotals(leagueBat), g:null }], slices);
-  fill("teamBattingTable", batCols, batAll.slice(0,-1), batAll[batAll.length-1], leagueBat.length>0, "batting");
+  fill("teamBattingTable", batCols, sortTeamStatRows(batAll.slice(0,-1), teamStatsSort.bat), batAll[batAll.length-1], leagueBat.length>0, "batting");
 
   // Pitching. Opponent AVG is approximated as H / (TBF - BB - HB) since AB faced isn't tracked.
   const pitTotals = (rows, games)=>{
@@ -2699,7 +2749,7 @@ function renderTeamStats(){
   };
   const pitRows = groups.map(g=>({ ...pitTotals(g.pit, g.games), team:g.id, name:g.name }));
   const pitAll = withAdvancedPitching([...pitRows, { ...pitTotals(leaguePit, null), g:null }], slices);
-  fill("teamPitchingTable", pitCols, pitAll.slice(0,-1), pitAll[pitAll.length-1], leaguePit.length>0, "pitching");
+  fill("teamPitchingTable", pitCols, sortTeamStatRows(pitAll.slice(0,-1), teamStatsSort.pit), pitAll[pitAll.length-1], leaguePit.length>0, "pitching");
 }
 
 function profileStatCell(row, col, isCareerRow){
@@ -4452,6 +4502,17 @@ document.getElementById("adminPreviewToggleBtn").addEventListener("click", ()=>{
     if(wrap) wrap.style.display = effectiveAdmin() ? "block" : "none";
     renderPlayerHighlights(overlayPlayerName);
   }
+});
+
+[["teamBattingHead","bat"],["teamPitchingHead","pit"]].forEach(([id, which])=>{
+  document.getElementById(id).addEventListener("click", e=>{
+    const th = e.target.closest("th");
+    if(!th) return;
+    const st = teamStatsSort[which], key = th.dataset.key;
+    st.dir = (st.key===key) ? -st.dir : -1;
+    st.key = key;
+    renderTeamStats();
+  });
 });
 
 document.getElementById("teamStatsScope").addEventListener("change", e=>{
