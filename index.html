@@ -2442,20 +2442,11 @@ function renderStandings(){
 
 function paOf(b){ return (b.ab||0)+(b.bb||0)+(b.hbp||0)+(b.sac||0)+(b.sf||0); }
 
-// Games the player's team has played this season. Uses the standings
-// (W + L) but never less than what the other data proves: box scores on file
-// for that team, or the most games any of its players has appeared in. This
-// keeps qualification working even if the standings haven't been updated.
+// Games the player's team has played this season: that team's wins + losses in
+// the standings. Player G totals can be inaccurate, so they aren't used.
 function teamGamesPlayed(teamId){
-  const key = normTeamKey(teamId);
-  const t = teamById()[teamId] || teamById()[key];
-  let games = t ? (t.wins||0) + (t.losses||0) : 0;
-  const boxGames = gamesArr().filter(g=> normTeamKey(g.away)===key || normTeamKey(g.home)===key).length;
-  games = Math.max(games, boxGames);
-  battersArr().concat(pitchersArr()).forEach(p=>{
-    if(normTeamKey(p.team)===key) games = Math.max(games, p.g||0);
-  });
-  return games;
+  const t = teamById()[teamId] || teamById()[normTeamKey(teamId)];
+  return t ? (t.wins||0) + (t.losses||0) : 0;
 }
 function qualifiedBatters(){
   return battersArr().filter(b=>{
@@ -2670,7 +2661,7 @@ function teamStatsGroups(scope){
     const season = SEASONS[sid];
     const bat = (season.batters||[]).filter(b=> sameFranchise(b.team, t.id));
     const pit = (season.pitchers||[]).filter(p=> sameFranchise(p.team, t.id));
-    const played = Math.max((t.wins||0)+(t.losses||0), ...bat.concat(pit).map(p=>p.g||0), 0);
+    const played = (t.wins||0)+(t.losses||0); // standings, not player G totals
     return { bat, pit, games:played, diff:(t.wins||0)-(t.losses||0) };
   };
   if(scope!=="all"){
@@ -4351,7 +4342,51 @@ function closePlayerPage(){
 /* ---------- team page — Baseball-Reference-style franchise page:
    profile picture (team logo), record by year, franchise record,
    and championships. ---------- */
+// Everyone on file for a franchise in one season: attribute sheet, batting or
+// pitching line (a player in several lists appears once).
+function teamRoster(teamId, sid){
+  const season = SEASONS[sid];
+  const map = new Map();
+  const get = name=>{ if(!map.has(name)) map.set(name,{name}); return map.get(name); };
+  (season.attributes||[]).filter(a=> sameFranchise(a.team, teamId)).forEach(a=>{ get(a.name).attr = a; });
+  (season.batters||[]).filter(b=> sameFranchise(b.team, teamId)).forEach(b=>{ get(b.name).bat = b; });
+  (season.pitchers||[]).filter(p=> sameFranchise(p.team, teamId)).forEach(p=>{ get(p.name).pit = p; });
+  return [...map.values()];
+}
+function teamRosterHtml(teamId, sid){
+  const roster = teamRoster(teamId, sid);
+  const dash = "&mdash;";
+  const n = (v, f)=> v==null ? dash : f(v);
+  return `<table>
+    <thead><tr><th>Player</th><th>Pos</th><th>OVR</th><th>AVG</th><th>HR</th><th>RBI</th><th>OPS</th><th>W-L</th><th>ERA</th><th>IP</th><th>SO</th></tr></thead>
+    <tbody>${roster.map(r=>{
+      const pos = (r.attr&&r.attr.pos) || (r.bat&&r.bat.pos) || (r.pit&&r.pit.pos) || dash;
+      const b = r.bat, p = r.pit;
+      return `<tr>
+        <td><a class="player-link" data-name="${escapeAttr(r.name)}">${escapeHtml(r.name)}</a></td>
+        <td>${escapeHtml(pos)}</td>
+        <td>${r.attr && r.attr.ovr ? ovrBadge(r.attr.ovr) : dash}</td>
+        <td>${b ? n(b.avg, fmtRate3) : dash}</td>
+        <td>${b ? n(b.hr, String) : dash}</td>
+        <td>${b ? n(b.rbi, String) : dash}</td>
+        <td>${b ? n(b.ops, v=>v.toFixed(3)) : dash}</td>
+        <td>${p ? `${p.w||0}-${p.l||0}` : dash}</td>
+        <td>${p ? n(p.era, v=>v.toFixed(2)) : dash}</td>
+        <td>${p ? n(p.ip, String) : dash}</td>
+        <td>${p ? n(p.so, String) : dash}</td>
+      </tr>`;
+    }).join("")}</tbody>
+  </table>`;
+}
+
+let teamPageId = null;
+document.getElementById("teamBody").addEventListener("change", e=>{
+  if(e.target.id!=="teamRosterSeason") return;
+  document.getElementById("teamRosterWrap").innerHTML = teamRosterHtml(teamPageId, e.target.value);
+});
+
 function openTeamPage(teamId){
+  teamPageId = teamId;
   const rows = teamSeasonRecords(teamId);
   if(!rows.length) return;
   const latest = rows[rows.length-1];
@@ -4393,6 +4428,17 @@ function openTeamPage(teamId){
       `).join("")}
     </div>`;
   }
+
+  // Roster: newest season with players on file by default, other seasons via the dropdown.
+  const rosterSeasons = rows.filter(r=> teamRoster(teamId, r.seasonId).length).reverse();
+  html += `<div class="section-title-row">
+    <h3 class="sub-title">Roster</h3>
+    ${rosterSeasons.length>1 ? `<select class="filter-select" id="teamRosterSeason" style="margin-left:0;">${
+      rosterSeasons.map(r=>`<option value="${r.seasonId}">${escapeHtml(r.label)}</option>`).join("")}</select>` : ""}
+  </div>
+  <div class="table-scroll-x" id="teamRosterWrap">${
+    rosterSeasons.length ? teamRosterHtml(teamId, rosterSeasons[0].seasonId)
+      : `<p class="no-data-note">No roster on file yet.</p>`}</div>`;
 
   html += `<h3 class="sub-title">Team Record by Year</h3>
   <div class="table-scroll-x">
