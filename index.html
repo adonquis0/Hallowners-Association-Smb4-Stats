@@ -341,6 +341,59 @@
   #playersTable tbody tr:nth-child(even) td:first-child{background:#2A1A47;}
   #playersTable tbody tr:hover td:first-child{background:var(--navy-700);}
 
+  /* ---------- More Data: percentile sliders + comparison ---------- */
+  .more-data-bar{ margin:18px 0 8px; }
+  .more-data-btn{
+    font-family:'IBM Plex Mono',monospace; font-size:12px; letter-spacing:1.5px; text-transform:uppercase;
+    background:var(--gold); color:var(--navy-950); border:0; padding:9px 18px; cursor:pointer;
+    border-radius:2px; font-weight:700;
+  }
+  .more-data-panel{ background:var(--navy-800); border:1px solid var(--hairline); padding:16px 18px; margin-bottom:18px; }
+  .md-controls{ display:flex; flex-wrap:wrap; gap:14px; align-items:flex-end; margin-bottom:12px; }
+  .md-controls label{
+    display:flex; flex-direction:column; gap:4px; font-family:'IBM Plex Mono',monospace;
+    font-size:11px; letter-spacing:1px; text-transform:uppercase; color:var(--cream-dim);
+  }
+  .md-controls select, .md-controls input{
+    background:var(--navy-700); color:var(--cream); border:1px solid var(--hairline);
+    padding:7px 10px; font-size:13px; min-width:170px;
+  }
+  .md-clear{
+    background:transparent; color:var(--cream-dim); border:1px solid var(--hairline);
+    padding:7px 12px; cursor:pointer; font-size:12px;
+  }
+  .md-hint{ color:var(--gold); font-size:12px; margin:0 0 8px; }
+  .md-note{ color:var(--cream-dim); font-size:12px; margin:2px 0; }
+  .md-legend{ display:flex; gap:18px; flex-wrap:wrap; margin:6px 0 4px; font-weight:600; font-size:13px; }
+  .md-key{ display:inline-block; width:12px; height:12px; border-radius:50%; margin-right:6px; vertical-align:-1px; background:var(--navy-700); }
+  .md-key.a{ box-shadow:0 0 0 2px var(--gold); }
+  .md-key.b{ box-shadow:0 0 0 2px #fff; }
+  .md-section-title{
+    font-family:'IBM Plex Mono',monospace; font-size:12px; letter-spacing:1.5px; text-transform:uppercase;
+    color:var(--gold); margin:16px 0 4px; padding-bottom:4px; border-bottom:1px solid var(--hairline);
+  }
+  .md-section-sub{ color:var(--cream-dim); font-size:11px; letter-spacing:0; text-transform:none; margin-left:8px; }
+  .md-row{ display:grid; grid-template-columns:92px 1fr 92px; align-items:center; gap:10px; padding:2px 0; }
+  .md-label{ font-weight:600; font-size:13px; color:var(--cream); }
+  .md-track{
+    position:relative; height:10px; margin:11px 16px; border-radius:6px;
+    background:linear-gradient(90deg, rgba(47,111,181,.45), rgba(138,147,166,.25) 50%, rgba(216,66,59,.45));
+  }
+  .md-bubble{
+    position:absolute; top:50%; transform:translate(-50%,-50%); width:28px; height:28px; border-radius:50%;
+    display:flex; align-items:center; justify-content:center; font-family:'IBM Plex Mono',monospace;
+    font-size:12px; font-weight:700; color:#fff; box-shadow:0 0 0 2px var(--navy-800);
+  }
+  .md-compare .md-track{ margin:9px 16px; }
+  .md-compare .md-bubble{ width:24px; height:24px; font-size:11px; }
+  .md-bubble.a{ box-shadow:0 0 0 2px var(--gold); }
+  .md-bubble.b{ box-shadow:0 0 0 2px #fff; }
+  .md-val{ text-align:right; font-family:'IBM Plex Mono',monospace; font-size:12px; color:var(--cream-dim); }
+  .md-val span{ display:block; }
+  .md-val .md-va{ color:var(--gold); }
+  .md-val .md-vb{ color:#fff; }
+  @media (max-width:640px){ .md-row{ grid-template-columns:68px 1fr 64px; } }
+
   /* ---------- Team Stats tables: locked team column, right-aligned stats ---------- */
   #teamBattingTable th:first-child, #teamBattingTable td:first-child,
   #teamPitchingTable th:first-child, #teamPitchingTable td:first-child{
@@ -4164,6 +4217,283 @@ let currentHighlightsList = [];
 // dash on their profile while that season is the one being viewed.
 const DASH_TEAM_SEASONS = ["s3"];
 
+/* ---------- More Data: league percentiles (1-99) + head-to-head comparison ----------
+   Each stat/attribute is ranked against the league pool for the chosen season
+   (or career): 99 = best in the league, 1 = worst. Stats where lower is better
+   (K%, ERA, WHIP...) are flipped so a high number always means "good".
+   The pool only includes players with a real sample, set by the two minimums. */
+const PCTL_MIN_PA = 20;  // batters need this many PA to count in the pool
+const PCTL_MIN_IP = 5;   // pitchers need this many IP to count in the pool
+
+const MD_BAT = [
+  {key:"wrcPlus", label:"wRC+", fmt:fmtInt},
+  {key:"wOba",    label:"wOBA", fmt:fmtRate3},
+  {key:"avg",     label:"AVG",  fmt:fmtRate3},
+  {key:"obp",     label:"OBP",  fmt:fmtRate3},
+  {key:"slg",     label:"SLG",  fmt:fmtRate3},
+  {key:"iso",     label:"ISO",  fmt:fmtRate3},
+  {key:"bbPct",   label:"BB%",  fmt:fmtPct1},
+  {key:"kPct",    label:"K%",   fmt:fmtPct1, inv:true},
+  {key:"xbhPct",  label:"XBH%", fmt:fmtPct1},
+];
+const MD_PIT = [
+  {key:"era",   label:"ERA",     fmt:fmtDec2, inv:true},
+  {key:"fip",   label:"FIP",     fmt:fmtDec2, inv:true},
+  {key:"whip",  label:"WHIP",    fmt:fmtDec2, inv:true},
+  {key:"avg",   label:"Opp AVG", fmt:fmtRate3, inv:true},
+  {key:"k9",    label:"K/9",     fmt:fmtDec2},
+  {key:"bb9",   label:"BB/9",    fmt:fmtDec2, inv:true},
+  {key:"hr9",   label:"HR/9",    fmt:fmtDec2, inv:true},
+  {key:"h9",    label:"H/9",     fmt:fmtDec2, inv:true},
+  {key:"kPct",  label:"K%",      fmt:fmtPct1},
+  {key:"bbPct", label:"BB%",     fmt:fmtPct1, inv:true},
+];
+const MD_ATTR_HIT = [
+  {key:"pow", label:"Power"}, {key:"con", label:"Contact"}, {key:"spd", label:"Speed"},
+  {key:"fld", label:"Fielding"}, {key:"arm", label:"Arm"},
+];
+const MD_ATTR_PIT = [
+  {key:"vel", label:"Velocity"}, {key:"jnk", label:"Junk"}, {key:"acc", label:"Accuracy"},
+];
+
+let moreData = { name:null, scope:null, compare:null, hint:"" };
+
+function mdAllNames(){
+  const names = new Set();
+  SEASON_IDS.forEach(id=>{
+    const se = SEASONS[id];
+    (se.attributes||[]).forEach(a=> names.add(a.name));
+    (se.batters||[]).forEach(b=> names.add(b.name));
+    (se.pitchers||[]).forEach(p=> names.add(p.name));
+  });
+  return [...names].sort((a,b)=> String(a).localeCompare(String(b)));
+}
+function mdHasData(name, sid){
+  const se = SEASONS[sid];
+  return (se.attributes||[]).some(a=>a.name===name)
+    || (se.batters||[]).some(b=>b.name===name)
+    || (se.pitchers||[]).some(p=>p.name===name);
+}
+// Newest season where the player has stats; else newest with ratings; else career.
+function mdDefaultScope(name){
+  for(const sid of SEASON_IDS){
+    const se = SEASONS[sid];
+    if((se.batters||[]).some(b=>b.name===name && paOf(b)>0) || (se.pitchers||[]).some(p=>p.name===name && ipToOuts(p.ip||0)>0)) return sid;
+  }
+  for(const sid of SEASON_IDS) if(mdHasData(name, sid)) return sid;
+  return "career";
+}
+
+// Career opponent AVG isn't a mean of per-season averages; approximate from totals.
+function mdPitAvg(r){
+  const ab = (r.tbf||0) - (r.bb||0) - (r.hb||0);
+  return {...r, avg: ab>0 ? (r.h||0)/ab : 0};
+}
+function mdBatPool(scope){
+  const career = scope==="career";
+  const rows = career ? careerBattersArr("all") : SEASONS[scope].batters;
+  const slices = career ? allRegularSlices() : [SEASONS[scope]];
+  return withAdvancedBatting(rows, slices).filter(r=> paOf(r)>=PCTL_MIN_PA);
+}
+function mdPitPool(scope){
+  const career = scope==="career";
+  const rows = career ? careerPitchersArr("all").map(mdPitAvg) : SEASONS[scope].pitchers;
+  const slices = career ? allRegularSlices() : [SEASONS[scope]];
+  return withAdvancedPitching(rows, slices).filter(r=> ipToOuts(r.ip||0)/3 >= PCTL_MIN_IP);
+}
+function mdBatLine(name, scope){
+  if(scope==="career"){
+    const { battingRows } = getPlayerCareer(name);
+    if(!battingRows.some(r=>!r.isPlayoff)) return null;
+    return withAdvancedBatting([careerBattingTotals(battingRows)], allRegularSlices())[0];
+  }
+  const row = SEASONS[scope].batters.find(b=>b.name===name);
+  return row ? withAdvancedBatting([row], [SEASONS[scope]])[0] : null;
+}
+function mdPitLine(name, scope){
+  if(scope==="career"){
+    const { pitchingRows } = getPlayerCareer(name);
+    if(!pitchingRows.some(r=>!r.isPlayoff)) return null;
+    return withAdvancedPitching([mdPitAvg(careerPitchingTotals(pitchingRows))], allRegularSlices())[0];
+  }
+  const row = SEASONS[scope].pitchers.find(p=>p.name===name);
+  return row ? withAdvancedPitching([row], [SEASONS[scope]])[0] : null;
+}
+
+// Percentile rank of `value` within the pool's `key` values, 1-99 (ties count half).
+function mdPctl(value, pool, key, inv){
+  if(value==null || !Number.isFinite(value)) return null;
+  const vals = pool.map(r=>r[key]).filter(v=> v!=null && Number.isFinite(v));
+  if(vals.length<3) return null;
+  let below = 0, eq = 0;
+  vals.forEach(v=>{ if(Math.abs(v-value)<1e-9) eq++; else if(v<value) below++; });
+  let p = (below + eq/2) / vals.length * 100;
+  if(inv) p = 100 - p;
+  return Math.max(1, Math.min(99, Math.round(p)));
+}
+function mdStatMetrics(line, pool, defs){
+  if(!line) return null;
+  return defs.map(d=>{
+    const v = line[d.key];
+    return { label:d.label, pct:mdPctl(v, pool, d.key, d.inv), text: v==null||!Number.isFinite(v) ? "\u2014" : d.fmt(v) };
+  });
+}
+
+function mdAttrRole(a){
+  if(isTwoWayPlayer(a)) return "two";
+  return PITCHER_POS_RE.test(a.pos||"") && (a.vel!=null || a.jnk!=null || a.acc!=null) ? "pit" : "hit";
+}
+// Ratings come from that season's sheet; for "Career" use the newest season on file.
+function mdAttrRow(name, scope){
+  if(scope!=="career"){
+    const row = (SEASONS[scope].attributes||[]).find(a=>a.name===name);
+    return row ? { row, sid:scope } : null;
+  }
+  for(const sid of SEASON_IDS){
+    const row = (SEASONS[sid].attributes||[]).find(a=>a.name===name);
+    if(row) return { row, sid };
+  }
+  return null;
+}
+function mdAttrMetrics(name, scope){
+  const found = mdAttrRow(name, scope);
+  if(!found) return null;
+  const a = found.row, all = SEASONS[found.sid].attributes||[], role = mdAttrRole(a);
+  const rate = (defs, pool)=> defs.filter(d=> a[d.key]!=null).map(d=>({
+    label:d.label, pct:mdPctl(a[d.key], pool, d.key), text:String(a[d.key])
+  }));
+  const ovrPool = all.map(x=>({ ovr:overallNumber(x) }));
+  const ov = overallNumber(a);
+  const out = {
+    sid: found.sid,
+    ovr: [{ label:"OVR", pct:mdPctl(ov, ovrPool, "ovr"), text: ov==null ? "\u2014" : String(ov) }],
+    hit: null, pit: null,
+  };
+  if(role!=="pit") out.hit = rate(MD_ATTR_HIT, all.filter(x=> mdAttrRole(x)!=="pit"));
+  if(role!=="hit") out.pit = rate(MD_ATTR_PIT, all.filter(x=> mdAttrRole(x)!=="hit"));
+  return out;
+}
+
+function mdCompute(name, scope, pools){
+  let bl = mdBatLine(name, scope), pl = mdPitLine(name, scope);
+  if(bl && paOf(bl)<=0) bl = null;
+  if(pl && ipToOuts(pl.ip||0)<=0) pl = null;
+  const notes = [];
+  if(bl && paOf(bl)<PCTL_MIN_PA) notes.push(`${name}: ${paOf(bl)} PA is under the ${PCTL_MIN_PA} PA minimum, so batting percentiles are noisy.`);
+  if(pl && ipToOuts(pl.ip||0)/3<PCTL_MIN_IP) notes.push(`${name}: ${pl.ip} IP is under the ${PCTL_MIN_IP} IP minimum, so pitching percentiles are noisy.`);
+  return {
+    name, notes,
+    bat: mdStatMetrics(bl, pools.bat, MD_BAT),
+    pit: mdStatMetrics(pl, pools.pit, MD_PIT),
+    attr: mdAttrMetrics(name, scope),
+  };
+}
+
+// 1 (blue) -> 50 (gray) -> 99 (red)
+function mdColor(p){
+  const lo=[47,111,181], mid=[138,147,166], hi=[216,66,59];
+  const [c1,c2,t] = p<50 ? [lo,mid,p/50] : [mid,hi,(p-50)/50];
+  return `rgb(${c1.map((v,i)=>Math.round(v+(c2[i]-v)*t)).join(",")})`;
+}
+function mdTrack(m, cls){
+  const bubble = m && m.pct!=null
+    ? `<span class="md-bubble ${cls}" style="left:${m.pct}%; background:${mdColor(m.pct)};">${m.pct}</span>` : "";
+  return `<div class="md-track">${bubble}</div>`;
+}
+function mdSection(title, sub, labels, listA, listB, compare){
+  if(!listA && !listB) return "";
+  const byLabel = list => { const m = {}; (list||[]).forEach(x=> m[x.label]=x); return m; };
+  const ma = byLabel(listA), mb = byLabel(listB);
+  const rows = labels.filter(l=> ma[l] || mb[l]).map(l=>{
+    if(!compare){
+      return `<div class="md-row"><div class="md-label">${l}</div><div>${mdTrack(ma[l],"")}</div><div class="md-val">${ma[l]?ma[l].text:"\u2014"}</div></div>`;
+    }
+    return `<div class="md-row md-compare"><div class="md-label">${l}</div>
+      <div>${mdTrack(ma[l],"a")}${mdTrack(mb[l],"b")}</div>
+      <div class="md-val"><span class="md-va">${ma[l]?ma[l].text:"\u2014"}</span><span class="md-vb">${mb[l]?mb[l].text:"\u2014"}</span></div></div>`;
+  }).join("");
+  if(!rows) return "";
+  return `<div class="md-section-title">${title}<span class="md-section-sub">${sub}</span></div>${rows}`;
+}
+
+function renderMoreData(){
+  const panel = document.getElementById("moreDataPanel");
+  if(!panel) return;
+  const name = moreData.name, cmp = moreData.compare;
+  if(!moreData.scope) moreData.scope = mdDefaultScope(name);
+  const scope = moreData.scope;
+
+  const scopes = SEASON_IDS.filter(id=> mdHasData(name,id) || (cmp && mdHasData(cmp,id)));
+  const scopeOpts = scopes.map(id=>`<option value="${id}"${id===scope?" selected":""}>${escapeHtml(SEASONS[id].label)}</option>`).join("")
+    + `<option value="career"${scope==="career"?" selected":""}>Career</option>`;
+  const nameOpts = mdAllNames().filter(n=>n!==name).map(n=>`<option value="${escapeAttr(n)}"></option>`).join("");
+
+  const pools = { bat:mdBatPool(scope), pit:mdPitPool(scope) };
+  const A = mdCompute(name, scope, pools);
+  const B = cmp ? mdCompute(cmp, scope, pools) : null;
+  const compare = !!B;
+  const scopeLabel = scope==="career" ? "career totals" : SEASONS[scope].label;
+
+  let html = `<div class="md-controls">
+    <label>Season<select id="mdScope">${scopeOpts}</select></label>
+    <label>Compare with<input id="mdCompare" list="mdPlayerList" placeholder="Search players" value="${cmp?escapeAttr(cmp):""}" autocomplete="off"></label>
+    <datalist id="mdPlayerList">${nameOpts}</datalist>
+    ${cmp ? `<button type="button" class="md-clear" id="mdClear">Clear</button>` : ""}
+  </div>`;
+  if(moreData.hint) html += `<p class="md-hint">${escapeHtml(moreData.hint)}</p>`;
+  if(compare){
+    html += `<div class="md-legend"><span><span class="md-key a"></span>${escapeHtml(A.name)}</span><span><span class="md-key b"></span>${escapeHtml(B.name)}</span></div>`;
+  }
+  A.notes.concat(B ? B.notes : []).forEach(n=> html += `<p class="md-note">${escapeHtml(n)}</p>`);
+
+  const attrSub = scope==="career" ? "vs league ratings, newest season on file" : "vs league ratings that season";
+  const sections =
+    mdSection("Batting", `vs ${pools.bat.length} batters, min ${PCTL_MIN_PA} PA, ${scopeLabel}`, MD_BAT.map(d=>d.label), A.bat, B&&B.bat, compare) +
+    mdSection("Pitching", `vs ${pools.pit.length} pitchers, min ${PCTL_MIN_IP} IP, ${scopeLabel}`, MD_PIT.map(d=>d.label), A.pit, B&&B.pit, compare) +
+    mdSection("Attributes", attrSub, ["OVR",...MD_ATTR_HIT.map(d=>d.label)],
+      A.attr && A.attr.ovr.concat(A.attr.hit||[]), B&&B.attr&&B.attr.ovr.concat(B.attr.hit||[]), compare) +
+    mdSection("Pitching Attributes", attrSub, MD_ATTR_PIT.map(d=>d.label), A.attr && A.attr.pit, B&&B.attr&&B.attr.pit, compare);
+
+  html += sections || `<p class="md-note">No stats or attributes on file for ${escapeHtml(scopeLabel)}.</p>`;
+  html += `<p class="md-note" style="margin-top:12px;">99 = best in the league, 1 = worst. Stats where lower is better (K%, ERA, WHIP, etc.) are flipped, so red always means good.</p>`;
+  panel.innerHTML = html;
+}
+
+document.getElementById("playerBody").addEventListener("click", e=>{
+  const btn = e.target.closest("#moreDataBtn");
+  if(btn){
+    const panel = document.getElementById("moreDataPanel");
+    const opening = panel.style.display==="none";
+    panel.style.display = opening ? "block" : "none";
+    btn.textContent = opening ? "Hide Data" : "More Data";
+    if(opening) renderMoreData();
+    return;
+  }
+  if(e.target.closest("#mdClear")){
+    moreData.compare = null; moreData.hint = "";
+    renderMoreData();
+  }
+});
+document.getElementById("playerBody").addEventListener("change", e=>{
+  if(e.target.id==="mdScope"){
+    moreData.scope = e.target.value;
+    renderMoreData();
+  } else if(e.target.id==="mdCompare"){
+    const q = e.target.value.trim().toLowerCase();
+    moreData.hint = "";
+    if(!q){
+      moreData.compare = null;
+    } else {
+      const names = mdAllNames().filter(n=>n!==moreData.name);
+      const hit = names.find(n=>n.toLowerCase()===q)
+        || (names.filter(n=>n.toLowerCase().includes(q)).length===1 ? names.find(n=>n.toLowerCase().includes(q)) : null);
+      if(hit) moreData.compare = hit;
+      else moreData.hint = `No single player matches "${e.target.value.trim()}". Pick a name from the list.`;
+    }
+    renderMoreData();
+  }
+});
+
 function openPlayerPage(name){
   highlightViewIndex = 0;
   let { battingRows, pitchingRows } = getPlayerCareer(name);
@@ -4285,6 +4615,9 @@ function openPlayerPage(name){
     </div>`;
   }
 
+  html += `<div class="more-data-bar"><button type="button" class="more-data-btn" id="moreDataBtn">More Data</button></div>
+  <div class="more-data-panel" id="moreDataPanel" style="display:none;"></div>`;
+
   if(battingRows.length){
     const career = {...careerBattingTotals(battingRows), ...advancedBatting(careerBattingTotals(battingRows), leagueBattingBase(allRegularSlices()))};
     battingRows = battingRows.map(r=> ({...r, ...advancedBatting(r, leagueBattingBase([SEASONS[r.seasonId]]))}));
@@ -4329,6 +4662,7 @@ function openPlayerPage(name){
     html += `<div class="no-data-note">No recorded stats for this player.</div>`;
   }
 
+  moreData = { name, scope:null, compare:null, hint:"" };
   document.getElementById("playerBody").innerHTML = html;
   document.getElementById("playerOverlay").classList.add("open");
   renderPlayerHighlights(name);
